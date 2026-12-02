@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Телеграм-бот: карточки по матанализу (определения, теоремы, доказательства) и практика.
-Только стандартная библиотека Python 3.8+. Запуск: python bot.py"""
-import os, sys, json, time, sqlite3, uuid, traceback
+Только стандартная библиотека Python 3.8+. Запуск: python bot.py
+Для Render (Web Service): параллельно с polling поднимается мини-HTTP-сервер для health-check
+на 0.0.0.0:$PORT (по умолчанию 10000)."""
+import os, sys, json, time, sqlite3, uuid, traceback, threading
 import urllib.request, urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
@@ -384,14 +387,45 @@ def handle(u):
         on_message(u["message"])
 
 
+# ---------- HTTP health-check (для Render Web Service) ----------
+class HealthHandler(BaseHTTPRequestHandler):
+    def _reply(self, with_body):
+        body = b"OK"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        self._reply(True)
+
+    def do_HEAD(self):
+        self._reply(False)
+
+    def log_message(self, fmt, *args):   # не засорять логи запросами health-check
+        pass
+
+
+def start_health_server():
+    port = int(os.environ.get("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)   # порт занимаем сразу, ошибки видны сразу
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, name="health-server", daemon=True).start()
+    print("Health-check сервер слушает 0.0.0.0:%d" % port, flush=True)
+    return server
+
+
 def main():
     global TOKEN
+    start_health_server()
     TOKEN = get_token()
     call("setMyCommands", {"commands": [
         {"command": "menu", "description": "Меню"}, {"command": "learn", "description": "Учить карточки"},
         {"command": "practice", "description": "Практика"}, {"command": "stats", "description": "Статистика"},
         {"command": "reset", "description": "Сбросить прогресс"}]})
-    print("Бот запущен. Остановить: Ctrl+C")
+    print("Бот запущен. Остановить: Ctrl+C", flush=True)
     off = 0
     while True:
         try:
